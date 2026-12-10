@@ -7,7 +7,8 @@
  * profile), save_quiet cycles after the last such write, dropping the link
  * for save_gap cycles (the flash erases, with interrupts masked).  A test makes a frame land in a save with busy (the
  * next frames are lost) or gap_next (the save starts with the next CONF_SET,
- * so its ack is lost).  "./sim motor" runs the motor-settings checks. */
+ * so its ack is lost).  "./sim motor" runs the motor-settings checks,
+ * "./sim flash" the flash-health decoding. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -268,6 +269,43 @@ static int fails;
 
 /* The INI motor settings (cfg.motor.*) reach a board that holds others,
  * also when frames land in a settings save. */
+/* Flash health: the status bits and trace slots 37, 44 and 45 reach their
+ * pins (firmware 2.0). */
+static int flash_checks(void)
+{
+    struct __comp_state *inst = (struct __comp_state *)drv_sub;
+    hal_bit_t *write_error = pin("status.settings-write-error");
+    hal_bit_t *read_error = pin("status.settings-read-error");
+    hal_u32_t *corrected = pin("trace.flash-corrected");
+    hal_u32_t *uncorrectable = pin("trace.flash-uncorrectable");
+    hal_u32_t *stores = pin("trace.learn-stores");
+    hal_bit_t *store_error = pin("trace.learn-store-error");
+    uint8_t pl[44];
+    int fails = 0;
+
+    dthc_apply_status(inst, 0x00000020u);
+    CHECK(*read_error && !*write_error, "read-error bit 0x20 decoded alone");
+    dthc_apply_status(inst, 0x00000040u);
+    CHECK(!*read_error && *write_error, "write-error bit 0x40 decoded alone");
+
+    memset(pl, 0, sizeof pl);
+    pl[0] = 3u;
+    pl[41] = 37u; put16(pl + 42, 0x8000u | 12u);
+    dthc_parse_trace_reply(inst, pl, sizeof pl);
+    CHECK(*stores == 12u && *store_error, "learned stores 12 with a failed one");
+    pl[41] = 37u; put16(pl + 42, 3u);
+    dthc_parse_trace_reply(inst, pl, sizeof pl);
+    CHECK(*stores == 3u && !*store_error, "learned stores 3, none failed");
+    pl[41] = 44u; put16(pl + 42, 2u);
+    dthc_parse_trace_reply(inst, pl, sizeof pl);
+    pl[41] = 45u; put16(pl + 42, 1u);
+    dthc_parse_trace_reply(inst, pl, sizeof pl);
+    CHECK(*corrected == 2u && *uncorrectable == 1u,
+          "flash corrected 2, uncorrectable 1");
+    printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);
+    return fails ? 1 : 0;
+}
+
 static int motor_checks(void)
 {
     hal_u32_t *steps = pin("cfg.motor.steps-per-unit");
@@ -339,6 +377,8 @@ int main(int argc, char **argv)
     if (rtapi_app_main() != 0) { printf("setup failed\n"); return 2; }
     if (argc > 1 && !strcmp(argv[1], "motor"))
         return motor_checks();
+    if (argc > 1 && !strcmp(argv[1], "flash"))
+        return flash_checks();
     hal_u32_t *sp = pin("cfg.thc.set-point");
     hal_float_t *delay = pin("cfg.thc.delay");
     hal_u32_t *upper = pin("cfg.thc.upper-limit"), *lower = pin("cfg.thc.lower-limit");
@@ -346,21 +386,21 @@ int main(int argc, char **argv)
     hal_bit_t *idle = pin("thc.prog-is-idle");
     hal_float_t *gcode = pin("thc.gcode-cmd");
     hal_u32_t *target = pin("data.target-volts");
-    hal_u32_t *observer_mode = pin("cfg.control.observer-mode");
+    hal_u32_t *target_mode = pin("cfg.control.target-mode");
     hal_u32_t *auto_flags = pin("cfg.control.auto-flags");
-    hal_u32_t *slow_delay = pin("cfg.control.slowdown-delay-ms");
-    hal_float_t *ff_cap = pin("cfg.control.feedforward-cap");
+    hal_u32_t *min_on = pin("cfg.control.slowdown-min-on-ms");
+    hal_float_t *brake = pin("cfg.control.brake-accel-fraction");
     hal_bit_t *profile_valid = pin("fb.profile.valid");
     hal_u32_t *profile_crc = pin("fb.profile.crc");
     hal_u32_t *profile_reads = pin("fb.profile.read-sequence");
     hal_bit_t *write_profile = pin("cmd.write-control-profile");
     *upper = 200; *lower = 50; *idle = 1;
     fw.sp = 125 * 16; fw.base = fw.sp; fw.delay_ms = 500; fw.upper = 200 * 16; fw.lower = 50 * 16;
-    /* a stored profile (version 9 layout) */
-    fw.prof[0] = 3;                    /* observer mode Auto */
-    fw.prof[3] = 204;                  /* feedforward cap 0.8 */
-    put16(fw.prof + 59, 1000);         /* slowdown delay, ms */
-    fw.prof[66] = 1;                   /* Auto flags: kerf hold */
+    /* a stored profile (version 10 layout) */
+    fw.prof[0] = 2;                    /* point 9 Active */
+    put16(fw.prof + 28, 1000);         /* slowdown minimum on, ms */
+    fw.prof[32] = 128;                 /* brake share 0.5 */
+    fw.prof[33] = 1;                   /* Auto flags: kerf hold */
 
     /* 1. startup */
     run(60);
@@ -368,11 +408,11 @@ int main(int argc, char **argv)
     CHECK(*profile_valid && *profile_crc == dthc_crc32(fw.prof, DTHC_PROFILE_BYTES),
           "startup reads the profile (valid %d, CRC %08X)", (int)*profile_valid,
           (unsigned)*profile_crc);
-    CHECK(*observer_mode == 3 && *auto_flags == 1 && *slow_delay == 1000 &&
-          *ff_cap > 0.79 && *ff_cap < 0.81,
-          "profile fields land on their pins (mode %u flags %u delay %u cap %.2f)",
-          (unsigned)*observer_mode, (unsigned)*auto_flags, (unsigned)*slow_delay,
-          (double)*ff_cap);
+    CHECK(*target_mode == 2 && *auto_flags == 1 && *min_on == 1000 &&
+          *brake > 0.49 && *brake < 0.51,
+          "profile fields land on their pins (mode %u flags %u min on %u brake %.2f)",
+          (unsigned)*target_mode, (unsigned)*auto_flags, (unsigned)*min_on,
+          (double)*brake);
     CHECK(fw.thc_writes == 1, "startup sends the THC settings once (%d)", fw.thc_writes);
     CHECK(fw.sp == 125 * 16, "startup keeps the preset (fw %u)", fw.sp / 16);
 
@@ -455,14 +495,22 @@ int main(int argc, char **argv)
     *auto_flags = 0;
     *write_profile = 1; run(2); *write_profile = 0;
     run(200);
-    CHECK(fw.profile_commits == 1 && fw.prof[66] == 0 && fw.prof[0] == 3 &&
-          get16(fw.prof + 59) == 1000,
-          "profile write reaches the board (commits %d, flags %u, mode %u, delay %u)",
-          fw.profile_commits, fw.prof[66], fw.prof[0], get16(fw.prof + 59));
+    CHECK(fw.profile_commits == 1 && fw.prof[33] == 0 && fw.prof[0] == 2 &&
+          get16(fw.prof + 28) == 1000 && fw.prof[32] == 128,
+          "profile write reaches the board (commits %d, flags %u, mode %u, min on %u)",
+          fw.profile_commits, fw.prof[33], fw.prof[0], get16(fw.prof + 28));
     CHECK(*profile_valid && *profile_reads == reads + 1 && *auto_flags == 0 &&
           *profile_crc == dthc_crc32(fw.prof, DTHC_PROFILE_BYTES),
           "and reads back (valid %d, reads +%u, flags %u)", (int)*profile_valid,
           (unsigned)(*profile_reads - reads), (unsigned)*auto_flags);
+
+    /* 12. the DTHC4/5 tuning pins are unused: an edit sends nothing */
+    w0 = fw.thc_writes;
+    *(hal_u32_t *)pin("cfg.thc.pgain") = 40;
+    *(hal_float_t *)pin("cfg.thc.deadband") = 2.0;
+    run(100);
+    CHECK(fw.thc_writes == w0, "unused P gain and deadband edits send nothing (%d)",
+          fw.thc_writes - w0);
 
     printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);
     return fails ? 1 : 0;

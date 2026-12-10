@@ -114,25 +114,13 @@ pin in bit cmd.request-control-profile "One-shot: read the versioned observer co
 pin in bit cmd.write-control-profile "One-shot: stage, CRC-check and commit cfg.control.* while torch off and program idle";
 
 /* ---- Versioned observer control profile ---- */
-pin io u32 cfg.control.observer-mode "0 Legacy, 1 Shadow, 2 Active, 3 Auto";
+/* The height law is the Auto law; it has no mode.  Points 9 and 10 do. */
 pin io u32 cfg.control.target-mode "0 Off, 1 Shadow, 2 Active";
 pin io u32 cfg.control.slowdown-mode "0 Off, 1 Shadow, 2 Active";
-pin io float cfg.control.feedforward-cap "Maximum fraction of w-hat applied in Observer Active";
 pin io float cfg.control.deadzone-min "Minimum scheduled deadzone in volts";
 pin io float cfg.control.deadzone-max "Maximum scheduled deadzone in volts";
-pin io float cfg.control.kquiet-per-s "Near-zero recovery slope";
-pin io float cfg.control.e-nominal-up-mm;
-pin io float cfg.control.e-high-up-mm;
-pin io float cfg.control.e-nominal-down-mm;
-pin io float cfg.control.e-high-down-mm;
-pin io float cfg.control.observer-alpha;
-pin io float cfg.control.observer-beta;
 pin io float cfg.control.residual-clip-mm;
 pin io float cfg.control.observer-decay;
-pin io u32 cfg.control.confidence-rise;
-pin io u32 cfg.control.confidence-fall;
-pin io float cfg.control.confidence-min-apply;
-pin io u32 cfg.control.conf-evidence-ms;
 pin io float cfg.control.vad-down-min;
 pin io float cfg.control.vad-lock;
 pin io float cfg.control.vad-unlock;
@@ -146,32 +134,31 @@ pin io float cfg.control.target-cutoff "XY ratio below which point 9 would hold 
 pin io float cfg.control.slowdown-z-margin;
 pin io float cfg.control.slowdown-attack;
 pin io float cfg.control.slowdown-release;
-pin io float cfg.control.slowdown-min-conf;
-pin io u32 cfg.control.slowdown-delay-ms;
 pin io u32 cfg.control.slowdown-min-on-ms;
 pin io u32 cfg.control.slowdown-timeout-ms;
-/* Auto law (observer mode 3). */
 pin io float cfg.control.brake-accel-fraction "Auto: fraction of Z acceleration the recovery curve brakes with";
 pin io u32 cfg.control.auto-flags "Auto: 1 kerf hold (its thresholds follow measured noise, travel and arc gain)";
 pin out bit fb.profile.valid;
-pin out bit fb.profile.provisional;
-pin out bit fb.profile.fault;
+pin out bit fb.profile.provisional "The defaults are in use: none stored yet, or the stored one was unusable (the firmware saves the defaults over it)";
 pin out u32 fb.profile.crc;
 pin out u32 fb.profile.last-status "0 success; 1 request; 2 torch; 3 validation; 4 CRC readback; 5 host interlock abort";
 pin out u32 fb.profile.read-sequence "Increments after a complete CRC-checked profile readback";
 
-/* ---- THC tuning parameters (input from INI or GUI) ---- */
-pin in float cfg.thc.deadband "Deadband in volts";
+/* ---- THC tuning parameters (input from INI or GUI) ----
+ * cfg.thc.deadband, minvel and the P/I/D gains are DTHC4/5 settings.  The
+ * DTHC6 Auto law uses none of them and the driver sends zeros; the pins
+ * stay so that HAL files which set them still load. */
+pin in float cfg.thc.deadband "Unused by the DTHC6 (DTHC4/5 deadband)";
 pin in s32 cfg.thc.response-trim "Auto law response: -1 Smoother, 0 Auto, 1 Tighter";
 pin io float cfg.thc.delay "Delay in seconds (writable so gcode-cmd S5xx can update it)";
 pin io u32 cfg.thc.set-point "Set point in volts (writable so gcode-cmd S3xx can update it)";
 pin in u32 cfg.thc.upper-limit "Upper fault limit in volts";
 pin in u32 cfg.thc.lower-limit "Lower fault limit in volts";
 pin in u32 cfg.thc.arcok-current "Arc-ok current threshold";
-pin in u32 cfg.thc.minvel "Minimum velocity";
-pin in u32 cfg.thc.pgain "P gain";
-pin in u32 cfg.thc.igain "I gain";
-pin in u32 cfg.thc.dgain "D gain";
+pin in u32 cfg.thc.minvel "Unused by the DTHC6 (DTHC4/5 minimum velocity)";
+pin in u32 cfg.thc.pgain "Unused by the DTHC6 (DTHC4/5 P gain)";
+pin in u32 cfg.thc.igain "Unused by the DTHC6 (DTHC4/5 I gain)";
+pin in u32 cfg.thc.dgain "Unused by the DTHC6 (DTHC4/5 D gain)";
 
 /* ---- THC readback from firmware.  The set point and delay come back
  * through their cfg.thc.* io pins. ---- */
@@ -227,6 +214,7 @@ pin out bit status.slowdown-active;
 pin out bit status.down-lock;
 pin out bit status.settings-unsaved "A settings change the DTHC6 has not saved to flash yet (it saves once writes stop and the machine is idle)";
 pin out bit status.settings-write-error "The DTHC6's last settings save to flash failed";
+pin out bit status.settings-read-error "Since the DTHC6 powered up, a stored settings or learned record was damaged or had a flash bit error; the DTHC6 used the defaults or rewrote the record";
 pin out u32 status.vad-mode "Speed-hold mode the firmware applies (trace)";
 pin out bit status.vad-hold "Firmware holds Z for XY speed now";
 
@@ -242,11 +230,10 @@ pin out float trace.g-hat-mm;
 pin out float trace.w-hat-mm-s;
 pin out float trace.residual-mm;
 pin out float trace.feedback-mm-s;
-pin out float trace.feedforward-mm-s "Observer feedforward; applied in Observer Active, reported only in Shadow";
+pin out float trace.feedforward-mm-s "Auto law feedforward (the estimated surface slope, faded in)";
 pin out float trace.request-mm-s;
 pin out float trace.realized-mm-s;
-pin out float trace.confidence;
-pin out float trace.load;
+pin out float trace.confidence "Auto law feedforward fade-in, 0-1";
 pin out float trace.rxy;
 pin out bit trace.kerf-hold "Auto: downward motion held for a kerf or edge";
 pin out bit trace.kerf-armed "Auto: kerf guard armed (after the startup correction)";
@@ -289,12 +276,17 @@ pin out u32 trace.spi-rx-overflows "Frames that lost a received byte (board SPI 
 pin out u32 trace.spi-timeout-resets "Partial frames abandoned and resynchronised";
 pin out u32 trace.spi-late-frames "Frame ends handled after the next frame had begun (should stay 0)";
 pin out u32 trace.stack-peak "Deepest firmware stack use, bytes (of 2048)";
-pin out u32 trace.last-event "Last fault/hang reset: 0 none, 1 HardFault, 2 SysTick stall, 3 main-loop stall, 4 bootloader request";
+pin out u32 trace.last-event "Last fault/hang reset: 0 none, 1 HardFault, 2 SysTick stall, 3 main-loop stall, 4 bootloader request, 5 uncorrectable flash error in the firmware, 6 other NMI";
 pin out u32 trace.last-event-context "Exception number running at that event (0 main loop, 15 SysTick, 16+n IRQ n)";
 pin out u32 trace.last-event-pc "Code address at that event";
 pin out u32 trace.last-event-lr "Return address at that event";
 pin out u32 trace.event-count "Fault/hang resets since power-up";
 pin out u32 trace.load-fw-rejects "Bootloader requests refused (torch on or malformed)";
+/* Flash health, since board power-up. */
+pin out u32 trace.flash-corrected "Stored-record reads where the flash corrected a bit error (the record is then rewritten)";
+pin out u32 trace.flash-uncorrectable "Stored-record reads with a bit error the flash could not correct (the record is treated as damaged)";
+pin out u32 trace.learn-stores "Learned-table records written to flash";
+pin out bit trace.learn-store-error "A learned-table save to flash failed (retried 10 minutes later)";
 pin out float trace.isr-max-motor-us "Longest step-timer interrupt, us";
 pin out float trace.isr-max-gpio-us "Longest GPIO/comparator interrupt, us";
 pin out float trace.isr-max-spi-us "Longest SPI interrupt, us";
@@ -389,9 +381,10 @@ variable unsigned profile_wait_cycles;
 variable unsigned profile_request_started;
 variable unsigned trace_cycle;
 variable unsigned trace_age_cycles;
+variable unsigned trace_guard;
 variable unsigned reported_fw_rev;
 variable uint32_t host_sample_sequence;
-variable uint8_t profile_bytes[67];
+variable uint8_t profile_bytes[34];
 
 /* ---- Online countdown ---- */
 variable unsigned online_countdown;
@@ -493,7 +486,7 @@ include <string.h>;
 /* Servo cycles comm.online stays true after the last good frame. */
 #define DTHC_ONLINE_TIMEOUT_CYCLES 100u
 /* The DTHC6 stops SPI while it saves its settings to flash (tens of ms,
- * more on worn flash), and frames sent meanwhile are lost.  Firmware 3.1
+ * more on worn flash), and frames sent meanwhile are lost.  The firmware
  * saves only once the writes stop and the machine is idle, but a frame can
  * still land in a save.  So:
  * - each CONF_SET is acknowledged (with its CRC) two cycles later; one not
@@ -546,7 +539,6 @@ include <string.h>;
 #define DTHC_STAT_OBSERVER_ACTIVE 0x02000000u
 #define DTHC_STAT_TARGET_ACTIVE  0x04000000u
 #define DTHC_STAT_SLOWDOWN_ACTIVE 0x08000000u
-#define DTHC_STAT_PROFILE_FAULT  0x10000000u
 #define DTHC_STAT_DOWN_LOCK      0x20000000u
 #define DTHC_STAT_HAS_AUTOSET    0x40000000u
 #define DTHC_STAT_DEBUG          0x80000000u
@@ -580,9 +572,9 @@ enum {
 #define DTHC_VOLTAGE_STREAM_DEPTH   50000
 /* 21 HAL stream slots: two ticks, packed sample flags, 17 floats, packed trace flags. */
 #define DTHC_VOLTAGE_STREAM_TYPES   "uuufffffffffffffffffu"
-/* The one firmware revision this driver speaks; the profile is version 9,
- * 67 bytes, in three pages. */
-#define DTHC_FW_REV                 31u
+/* The one firmware revision this driver speaks (2.0); the profile is
+ * version 10, 34 bytes, in two pages. */
+#define DTHC_FW_REV                 20u
 /* The bootloader reuses two application opcodes, with reply lengths the
  * application never sends: STATUS is opcode 14 (application PROFILE, 10 bytes
  * or more) with 1 or 3 bytes, and PING is opcode 12 (application AUTOSETTINGS,
@@ -592,12 +584,12 @@ enum {
 #define DTHC_BTLDR_CMD_PING         DTHC_SPI_CMD_AUTOSETTINGS
 #define DTHC_PROFILE_REPLY_MIN      10u
 #define DTHC_DEVICE_CODE            25u
-#define DTHC_PROFILE_BYTES          67u
+#define DTHC_PROFILE_BYTES          34u
 #define DTHC_VAD_MODE_HOST          0u
 #define DTHC_VAD_MODE_FIRMWARE      1u
 #define DTHC_VAD_MODE_AUTO          2u
 #define DTHC_PROFILE_PAGE_BYTES     28u
-#define DTHC_PROFILE_PAGE_COUNT     3u
+#define DTHC_PROFILE_PAGE_COUNT     2u
 
 #define DTHC_PROFILE_NONE           0u
 #define DTHC_PROFILE_READ           1u
@@ -859,8 +851,8 @@ static void dthc_apply_status(struct __comp_state *__comp_inst, uint32_t status)
     status_down_lock = (status & DTHC_STAT_DOWN_LOCK) ? 1 : 0;
     status_settings_unsaved = (status & DTHC_STAT_SETTINGS_UNSAVED) ? 1 : 0;
     status_settings_write_error = (status & DTHC_STAT_EEWRITE_ERR) ? 1 : 0;
+    status_settings_read_error = (status & DTHC_STAT_EEREAD_ERR) ? 1 : 0;
     fb_profile_provisional = (status & DTHC_STAT_PROFILE_PROV) ? 1 : 0;
-    fb_profile_fault = (status & DTHC_STAT_PROFILE_FAULT) ? 1 : 0;
 }
 
 /* ================================================================
@@ -894,7 +886,7 @@ static void dthc_stream_voltage_sample(struct __comp_state *__comp_inst,
     sample[14].f = trace_request_mm_s;
     sample[15].f = trace_realized_mm_s;
     sample[16].f = trace_confidence;
-    sample[17].f = trace_load;
+    sample[17].f = trace_guard;   /* raw kerf-guard byte */
     sample[18].f = trace_rxy;
     sample[19].f = control_feed_scale_candidate;
     /* Trace reason is u16 and mode flags are u8 in the firmware reply. */
@@ -969,16 +961,13 @@ static int dthc_track_bootloader(struct __comp_state *__comp_inst, uint8_t cmd,
 }
 
 /* CMD_CONFIG reply payload layout (43 bytes):
- *   [0]      deadband          (u8)
+ *   [0]      unused (0)
  *   [1..2]   delay             (u16, ms)
  *   [3..4]   set_point         (u16, Q4)
  *   [5..6]   upper_limit       (u16, Q4)
  *   [7..8]   lower_limit       (u16, Q4)
  *   [9..10]  arcok_current     (u16, Q4)
- *   [11..12] minvel            (u16)
- *   [13..14] Pgain             (s16)
- *   [15..16] Igain             (s16)
- *   [17..18] Dgain             (s16)
+ *   [11..18] unused (0; DTHC4/5 minvel and gains)
  *   [19..22] steps_per_unit    (u32)
  *   [23..26] max_up_velocity   (u32)
  *   [27..30] acceleration      (u32)
@@ -1154,59 +1143,41 @@ static void dthc_parse_autosettings_reply(struct __comp_state *__comp_inst,
     cfg_autoset_lower_tol = (double)payload[1] / 16.0;
 }
 
-/* Profile version 9, 67 bytes, big-endian (thc_profile_serialize()):
- *   [0..2] observer/target/slowdown mode,
- *   [3] feedforward cap, [4..7] deadzone min/max (Q4), [8..11] kquiet
- *   (Q16), [12..27] e spans (nm), [28..31] alpha/beta (Q16), [32..35]
- *   residual clip (nm), [36..37] decay (Q16), [38..41] confidence rise,
- *   fall, min apply, evidence ticks, [42..44] VAD down min, lock, unlock,
- *   [45] target feed exponent (centi), [46..47] C_ref (mV), [48..49] max
- *   offset (Q4), [50..51] F_ref (mm/min), [52..53] lead (um), [54..57]
- *   slowdown Z margin, attack, release, min confidence, [58] target
- *   cutoff, [59..64] slowdown delay, min on, timeout (ms), [65] brake
- *   share, [66] Auto flags.  The target and slowdown modes are the
- *   stored ones; at run time point 9 runs only in AVAD (thc.vad-enabled
- *   and thc.vad-auto) and point 10 only with thc.slowdown-enable. */
+/* Profile version 10, 34 bytes, big-endian (thc_profile_serialize()):
+ *   [0..1] target/slowdown mode, [2..5] deadzone min/max (Q4), [6..9]
+ *   residual clip (nm), [10..11] decay (Q16), [12..14] VAD down min, lock,
+ *   unlock, [15] target feed exponent (centi), [16..17] C_ref (mV),
+ *   [18..19] max offset (Q4), [20..21] F_ref (mm/min), [22..23] lead (um),
+ *   [24..26] slowdown Z margin, attack, release, [27] target cutoff,
+ *   [28..31] slowdown min on, timeout (ms), [32] brake share, [33] Auto
+ *   flags.  The target and slowdown modes are the stored ones; at run time
+ *   point 9 runs only in AVAD (thc.vad-enabled and thc.vad-auto) and point
+ *   10 only with thc.slowdown-enable. */
 static void dthc_profile_to_pins(struct __comp_state *__comp_inst)
 {
-    cfg_control_observer_mode = profile_bytes[0];
-    cfg_control_target_mode = profile_bytes[1];
-    cfg_control_slowdown_mode = profile_bytes[2];
-    cfg_control_feedforward_cap = (double)profile_bytes[3] / 255.0;
-    cfg_control_deadzone_min = (double)dthc_get_u16(profile_bytes + 4) / 16.0;
-    cfg_control_deadzone_max = (double)dthc_get_u16(profile_bytes + 6) / 16.0;
-    cfg_control_kquiet_per_s = (double)dthc_get_u32(profile_bytes + 8) / 65536.0;
-    cfg_control_e_nominal_up_mm = (double)dthc_get_u32(profile_bytes + 12) / 1000000.0;
-    cfg_control_e_high_up_mm = (double)dthc_get_u32(profile_bytes + 16) / 1000000.0;
-    cfg_control_e_nominal_down_mm = (double)dthc_get_u32(profile_bytes + 20) / 1000000.0;
-    cfg_control_e_high_down_mm = (double)dthc_get_u32(profile_bytes + 24) / 1000000.0;
-    cfg_control_observer_alpha = (double)dthc_get_u16(profile_bytes + 28) / 65536.0;
-    cfg_control_observer_beta = (double)dthc_get_u16(profile_bytes + 30) / 65536.0;
-    cfg_control_residual_clip_mm = (double)dthc_get_u32(profile_bytes + 32) / 1000000.0;
-    cfg_control_observer_decay = (double)dthc_get_u16(profile_bytes + 36) / 65536.0;
-    cfg_control_confidence_rise = profile_bytes[38];
-    cfg_control_confidence_fall = profile_bytes[39];
-    cfg_control_confidence_min_apply = (double)profile_bytes[40] / 255.0;
-    cfg_control_conf_evidence_ms = profile_bytes[41];
-    cfg_control_vad_down_min = (double)profile_bytes[42] / 255.0;
-    cfg_control_vad_lock = (double)profile_bytes[43] / 255.0;
-    cfg_control_vad_unlock = (double)profile_bytes[44] / 255.0;
-    cfg_control_target_feed_exponent = (double)profile_bytes[45] / 100.0;
-    cfg_control_target_c_ref = (double)dthc_get_u16(profile_bytes + 46) / 1000.0;
+    cfg_control_target_mode = profile_bytes[0];
+    cfg_control_slowdown_mode = profile_bytes[1];
+    cfg_control_deadzone_min = (double)dthc_get_u16(profile_bytes + 2) / 16.0;
+    cfg_control_deadzone_max = (double)dthc_get_u16(profile_bytes + 4) / 16.0;
+    cfg_control_residual_clip_mm = (double)dthc_get_u32(profile_bytes + 6) / 1000000.0;
+    cfg_control_observer_decay = (double)dthc_get_u16(profile_bytes + 10) / 65536.0;
+    cfg_control_vad_down_min = (double)profile_bytes[12] / 255.0;
+    cfg_control_vad_lock = (double)profile_bytes[13] / 255.0;
+    cfg_control_vad_unlock = (double)profile_bytes[14] / 255.0;
+    cfg_control_target_feed_exponent = (double)profile_bytes[15] / 100.0;
+    cfg_control_target_c_ref = (double)dthc_get_u16(profile_bytes + 16) / 1000.0;
     cfg_control_target_max_offset =
-        (double)dthc_get_u16(profile_bytes + 48) / 16.0;
-    cfg_control_target_feed_ref = dthc_get_u16(profile_bytes + 50);
-    cfg_control_target_lead_mm = (double)dthc_get_u16(profile_bytes + 52) / 1000.0;
-    cfg_control_slowdown_z_margin = (double)profile_bytes[54] / 255.0;
-    cfg_control_slowdown_attack = (double)profile_bytes[55] / 255.0;
-    cfg_control_slowdown_release = (double)profile_bytes[56] / 255.0;
-    cfg_control_slowdown_min_conf = (double)profile_bytes[57] / 255.0;
-    cfg_control_target_cutoff = (double)profile_bytes[58] / 255.0;
-    cfg_control_slowdown_delay_ms = dthc_get_u16(profile_bytes + 59);
-    cfg_control_slowdown_min_on_ms = dthc_get_u16(profile_bytes + 61);
-    cfg_control_slowdown_timeout_ms = dthc_get_u16(profile_bytes + 63);
-    cfg_control_brake_accel_fraction = (double)profile_bytes[65] / 256.0;
-    cfg_control_auto_flags = profile_bytes[66];
+        (double)dthc_get_u16(profile_bytes + 18) / 16.0;
+    cfg_control_target_feed_ref = dthc_get_u16(profile_bytes + 20);
+    cfg_control_target_lead_mm = (double)dthc_get_u16(profile_bytes + 22) / 1000.0;
+    cfg_control_slowdown_z_margin = (double)profile_bytes[24] / 255.0;
+    cfg_control_slowdown_attack = (double)profile_bytes[25] / 255.0;
+    cfg_control_slowdown_release = (double)profile_bytes[26] / 255.0;
+    cfg_control_target_cutoff = (double)profile_bytes[27] / 255.0;
+    cfg_control_slowdown_min_on_ms = dthc_get_u16(profile_bytes + 28);
+    cfg_control_slowdown_timeout_ms = dthc_get_u16(profile_bytes + 30);
+    cfg_control_brake_accel_fraction = (double)profile_bytes[32] / 256.0;
+    cfg_control_auto_flags = profile_bytes[33];
     fb_profile_valid = 1;
     fb_profile_read_sequence++;
 }
@@ -1215,65 +1186,41 @@ static void dthc_pins_to_profile(struct __comp_state *__comp_inst)
 {
     unsigned mode;
     double brake;
-    mode = cfg_control_observer_mode;
-    profile_bytes[0] = (mode > 3u) ? 0u : (uint8_t)mode;
     mode = cfg_control_target_mode;
-    profile_bytes[1] = (mode > 2u) ? 1u : (uint8_t)mode;
+    profile_bytes[0] = (mode > 2u) ? 1u : (uint8_t)mode;
     mode = cfg_control_slowdown_mode;
-    profile_bytes[2] = (mode > 2u) ? 1u : (uint8_t)mode;
-    profile_bytes[3] = dthc_encode_fraction_q8(cfg_control_feedforward_cap);
-    dthc_put_u16(profile_bytes + 4, dthc_encode_q4(cfg_control_deadzone_min));
-    dthc_put_u16(profile_bytes + 6, dthc_encode_q4(cfg_control_deadzone_max));
-    dthc_put_u32(profile_bytes + 8,
-        dthc_encode_uq16(cfg_control_kquiet_per_s));
-    dthc_put_u32(profile_bytes + 12,
-        dthc_encode_u32(cfg_control_e_nominal_up_mm * 1000000.0));
-    dthc_put_u32(profile_bytes + 16,
-        dthc_encode_u32(cfg_control_e_high_up_mm * 1000000.0));
-    dthc_put_u32(profile_bytes + 20,
-        dthc_encode_u32(cfg_control_e_nominal_down_mm * 1000000.0));
-    dthc_put_u32(profile_bytes + 24,
-        dthc_encode_u32(cfg_control_e_high_down_mm * 1000000.0));
-    dthc_put_u16(profile_bytes + 28,
-        dthc_encode_u16(cfg_control_observer_alpha * 65536.0));
-    dthc_put_u16(profile_bytes + 30,
-        dthc_encode_u16(cfg_control_observer_beta * 65536.0));
-    dthc_put_u32(profile_bytes + 32,
+    profile_bytes[1] = (mode > 2u) ? 1u : (uint8_t)mode;
+    dthc_put_u16(profile_bytes + 2, dthc_encode_q4(cfg_control_deadzone_min));
+    dthc_put_u16(profile_bytes + 4, dthc_encode_q4(cfg_control_deadzone_max));
+    dthc_put_u32(profile_bytes + 6,
         dthc_encode_u32(cfg_control_residual_clip_mm * 1000000.0));
-    dthc_put_u16(profile_bytes + 36,
+    dthc_put_u16(profile_bytes + 10,
         dthc_encode_u16(cfg_control_observer_decay * 65536.0));
-    profile_bytes[38] = dthc_clamp_u8(cfg_control_confidence_rise);
-    profile_bytes[39] = dthc_clamp_u8(cfg_control_confidence_fall);
-    profile_bytes[40] = dthc_encode_fraction_q8(cfg_control_confidence_min_apply);
-    profile_bytes[41] = dthc_clamp_u8(cfg_control_conf_evidence_ms);
-    profile_bytes[42] = dthc_encode_fraction_q8(cfg_control_vad_down_min);
-    profile_bytes[43] = dthc_encode_fraction_q8(cfg_control_vad_lock);
-    profile_bytes[44] = dthc_encode_fraction_q8(cfg_control_vad_unlock);
-    profile_bytes[45] = dthc_clamp_u8(
+    profile_bytes[12] = dthc_encode_fraction_q8(cfg_control_vad_down_min);
+    profile_bytes[13] = dthc_encode_fraction_q8(cfg_control_vad_lock);
+    profile_bytes[14] = dthc_encode_fraction_q8(cfg_control_vad_unlock);
+    profile_bytes[15] = dthc_clamp_u8(
         dthc_encode_u16(cfg_control_target_feed_exponent * 100.0));
-    dthc_put_u16(profile_bytes + 46,
+    dthc_put_u16(profile_bytes + 16,
         dthc_encode_u16(cfg_control_target_c_ref * 1000.0));
-    dthc_put_u16(profile_bytes + 48,
+    dthc_put_u16(profile_bytes + 18,
         dthc_encode_q4(cfg_control_target_max_offset));
-    dthc_put_u16(profile_bytes + 50,
+    dthc_put_u16(profile_bytes + 20,
         dthc_encode_u16(cfg_control_target_feed_ref));
-    dthc_put_u16(profile_bytes + 52,
+    dthc_put_u16(profile_bytes + 22,
         dthc_encode_u16(cfg_control_target_lead_mm * 1000.0));
-    profile_bytes[54] = dthc_encode_fraction_q8(cfg_control_slowdown_z_margin);
-    profile_bytes[55] = dthc_encode_fraction_q8(cfg_control_slowdown_attack);
-    profile_bytes[56] = dthc_encode_fraction_q8(cfg_control_slowdown_release);
-    profile_bytes[57] = dthc_encode_fraction_q8(cfg_control_slowdown_min_conf);
-    profile_bytes[58] = dthc_encode_fraction_q8(cfg_control_target_cutoff);
-    dthc_put_u16(profile_bytes + 59,
-        dthc_encode_u16(cfg_control_slowdown_delay_ms));
-    dthc_put_u16(profile_bytes + 61,
+    profile_bytes[24] = dthc_encode_fraction_q8(cfg_control_slowdown_z_margin);
+    profile_bytes[25] = dthc_encode_fraction_q8(cfg_control_slowdown_attack);
+    profile_bytes[26] = dthc_encode_fraction_q8(cfg_control_slowdown_release);
+    profile_bytes[27] = dthc_encode_fraction_q8(cfg_control_target_cutoff);
+    dthc_put_u16(profile_bytes + 28,
         dthc_encode_u16(cfg_control_slowdown_min_on_ms));
-    dthc_put_u16(profile_bytes + 63,
+    dthc_put_u16(profile_bytes + 30,
         dthc_encode_u16(cfg_control_slowdown_timeout_ms));
     brake = cfg_control_brake_accel_fraction * 256.0 + 0.5;
-    profile_bytes[65] = (brake < 1.0) ? 1u :
+    profile_bytes[32] = (brake < 1.0) ? 1u :
                         (brake > 255.0) ? 255u : (uint8_t)brake;
-    profile_bytes[66] = dthc_clamp_u8(cfg_control_auto_flags);
+    profile_bytes[33] = dthc_clamp_u8(cfg_control_auto_flags);
 }
 
 static void dthc_parse_profile_reply(struct __comp_state *__comp_inst,
@@ -1362,20 +1309,13 @@ static void dthc_parse_trace_reply(struct __comp_state *__comp_inst,
     trace_target_candidate = (double)dthc_get_u16(payload + 12) / 16.0;
     trace_control_volts = (double)dthc_get_u16(payload + 14) / 16.0;
     trace_confidence = (double)payload[16] / 255.0;
-    trace_load = (double)payload[17] / 255.0;
-    /* In Auto, byte 17 carries the kerf guard's state instead of load. */
-    if (cfg_control_observer_mode == 3u) {
-        uint8_t guard = payload[17];
-        trace_kerf_armed = (guard & 0x01u) ? 1 : 0;
-        trace_kerf_recovering = (guard & 0x04u) ? 1 : 0;
-        trace_kerf_ramp = (guard & 0x08u) ? 1 : 0;
-        trace_kerf_release = (double)(guard >> 4) / 15.0;
-    } else {
-        trace_kerf_armed = 0;
-        trace_kerf_recovering = 0;
-        trace_kerf_ramp = 0;
-        trace_kerf_release = 0.0;
-    }
+    /* Byte 17: the kerf guard, 1 armed, 2 held, 4 recovering, 8 ramp,
+     * release progress << 4. */
+    trace_guard = payload[17];
+    trace_kerf_armed = (trace_guard & 0x01u) ? 1 : 0;
+    trace_kerf_recovering = (trace_guard & 0x04u) ? 1 : 0;
+    trace_kerf_ramp = (trace_guard & 0x08u) ? 1 : 0;
+    trace_kerf_release = (double)(trace_guard >> 4) / 15.0;
     trace_rxy = (double)payload[18] / 255.0;
     control_feed_scale_candidate = (double)payload[19] / 255.0;
     trace_g_hat_mm = (double)dthc_get_s24(payload + 20) / 1000.0;
@@ -1438,7 +1378,10 @@ static void dthc_parse_trace_reply(struct __comp_state *__comp_inst,
         case 34: trace_learn_accepts = value; break;
         case 35: trace_learn_rejects = value; break;
         case 36: break; /* learner solve time; firmware timing checks only */
-        case 37: break; /* learned-table flash stores */
+        case 37:
+            trace_learn_stores = value & 0x7fffu;
+            trace_learn_store_error = (value & 0x8000u) ? 1 : 0;
+            break;
         case 38: trace_learn_z_skips = value; break;
         case 39: trace_kerf_threshold_mm = (double)value / 1000.0; break;
         case 40: trace_kerf_excess_mm = (double)(int16_t)value / 1000.0; break;
@@ -1449,6 +1392,9 @@ static void dthc_parse_trace_reply(struct __comp_state *__comp_inst,
             break;
         case 42: trace_autoset_volts = (double)value / 16.0; break;
         case 43: trace_autoset_hold_ms = value; break;
+        /* Flash health (firmware 2.0). */
+        case 44: trace_flash_corrected = value; break;
+        case 45: trace_flash_uncorrectable = value; break;
         default: break;
         }
     }
@@ -1636,18 +1582,15 @@ static uint8_t dthc_build_profile_payload(struct __comp_state *__comp_inst,
     return 5u;
 }
 
-/* CMD_CONF_SET mode 0 (THC parameters), 20 bytes:
+/* CMD_CONF_SET mode 0 (THC parameters), 21 bytes:
  *   [0]      mode = 0
- *   [1]      deadband    (u8)
+ *   [1]      deadband    (u8, unused: 0)
  *   [2..3]   delay       (u16, ms) - uses auto-delay if thc.autodelay
  *   [4..5]   set_point   (u16, Q4)
  *   [6..7]   upper_limit (u16, Q4)
  *   [8..9]   lower_limit (u16, Q4)
  *   [10..11] arcok_current (u16, Q4)
- *   [12..13] minvel      (u16)
- *   [14..15] Pgain       (s16)
- *   [16..17] Igain       (s16)
- *   [18..19] Dgain       (s16)
+ *   [12..19] minvel, Pgain, Igain, Dgain (unused: 0; the layout is kept)
  *   [20]     Auto response trim (s8: -1, 0, 1)
  */
 static uint8_t dthc_build_thc_config_payload(struct __comp_state *__comp_inst,
@@ -1656,17 +1599,12 @@ static uint8_t dthc_build_thc_config_payload(struct __comp_state *__comp_inst,
     double delay_val = (thc_autodelay && thc_auto_delay > 0.0)
                        ? thc_auto_delay : cfg_thc_delay;
 
-    payload[0] = 0;
-    payload[1] = dthc_clamp_u8(dthc_encode_q4(cfg_thc_deadband));
+    memset(payload, 0, 21);
     dthc_put_u16(payload + 2,  dthc_encode_ms(delay_val));
     dthc_put_u16(payload + 4,  dthc_encode_q4((double)cfg_thc_set_point));
     dthc_put_u16(payload + 6,  dthc_encode_q4((double)cfg_thc_upper_limit));
     dthc_put_u16(payload + 8,  dthc_encode_q4((double)cfg_thc_lower_limit));
     dthc_put_u16(payload + 10, dthc_encode_q4((double)cfg_thc_arcok_current));
-    dthc_put_u16(payload + 12, dthc_encode_u16((double)cfg_thc_minvel));
-    dthc_put_u16(payload + 14, dthc_encode_u16((double)cfg_thc_pgain));
-    dthc_put_u16(payload + 16, dthc_encode_u16((double)cfg_thc_igain));
-    dthc_put_u16(payload + 18, dthc_encode_u16((double)cfg_thc_dgain));
     {
         int trim = cfg_thc_response_trim;
         payload[20] = (uint8_t)(int8_t)((trim < -1) ? -1 : (trim > 1) ? 1 : trim);
@@ -2225,8 +2163,8 @@ static void dthc_update_auto_delay(struct __comp_state *__comp_inst)
  * changes a cfg.thc.* pin without a G-code S-code.  Send the THC packet
  * whenever the pins build one other than the last (the first after the
  * startup read sends the INI values once).  Comparing the wire bytes
- * includes the setpoint, the manual or automatic delay, limits, gains,
- * deadband and trim, and ignores sub-resolution float differences. */
+ * includes the setpoint, the manual or automatic delay, limits and trim,
+ * and ignores sub-resolution float differences. */
 static void dthc_check_thc_settings(struct __comp_state *__comp_inst)
 {
     if (!config_valid || !fw_version_ok)
